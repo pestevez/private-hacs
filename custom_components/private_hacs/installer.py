@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
 import shutil
 import tarfile
@@ -137,3 +138,25 @@ def remove_integration(dest_root: Path, integration_name: str) -> bool:
         shutil.rmtree(target)
         return True
     return False
+
+
+def read_manifest_version(dest_root: Path, integration_name: str) -> str | None:
+    """Return 'version' from custom_components/<name>/manifest.json, if any."""
+    manifest = dest_root / integration_name / "manifest.json"
+    if not _is_within(dest_root, manifest) or not manifest.is_file():
+        return None
+    try:
+        return parse_manifest_version(manifest.read_text(encoding="utf-8"))
+    except OSError:
+        return None
+
+
+def parse_manifest_version(text: str | None) -> str | None:
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    version = data.get("version") if isinstance(data, dict) else None
+    return str(version) if version else None

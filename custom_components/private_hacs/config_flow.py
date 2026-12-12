@@ -9,7 +9,6 @@ import logging
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -338,10 +337,7 @@ class PrivateHacsOptionsFlow(OptionsFlow):
             description_placeholders={
                 "repo": full_name or "?",
                 "integration": (repo.integration_name if repo else "?") or "?",
-                "version": (
-                    repo.installed_version
-                    or (repo.installed_sha[:7] if repo and repo.installed_sha else "?")
-                ) if repo else "?",
+                "version": (repo.display_version if repo else None) or "?",
             },
             last_step=True,
         )

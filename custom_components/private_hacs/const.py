@@ -1,6 +1,8 @@
 """Constants for the Private HACS integration."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 DOMAIN = "private_hacs"
 
 CONF_GITHUB_TOKEN = "github_token"
@@ -28,6 +30,13 @@ STORAGE_VERSION = 1
 
 GITHUB_API_BASE = "https://api.github.com"
 USER_AGENT = "private-hacs"
+
+# How often GitHub is polled for new releases / branch commits.
+# Authenticated API limit is 5000 req/h; each poll costs ~1 request per repo.
+UPDATE_INTERVAL = timedelta(hours=3)
+
+# Dispatcher signal fired whenever the repo list or an install changes.
+SIGNAL_REPOS_CHANGED = f"{DOMAIN}_repos_changed"
 
 SERVICE_ADD_REPOSITORY = "add_repository"
 SERVICE_REMOVE_REPOSITORY = "remove_repository"
