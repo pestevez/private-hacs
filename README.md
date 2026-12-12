@@ -18,10 +18,12 @@ integration.
 - Authenticated GitHub access via a Personal Access Token, so private repos work.
 - Track a repo by **latest release**, a specific **tag**, a **branch** (e.g.
   `main`), or a pinned **commit SHA**.
-- **No background polling** — Private HACS never reaches out to GitHub on its
-  own. Updates happen when you click **Install / update**, on your schedule.
-  Designed for repos you control yourself, where you already know when there's
-  something new to pull.
+- **Native Home Assistant updates** — every tracked repo gets an `update.*`
+  entity, so new versions show up under **Settings → Updates** with release
+  notes (release body, or the list of new commits for branch tracking) and a
+  one-click **Install** button. Nothing is installed automatically.
+- Versions are shown as `<manifest version> (<short SHA>)` for branch/commit
+  tracking, e.g. `0.3.4 (a3be64b)`.
 - Path-traversal-safe tarball extraction.
 
 Themes, frontend cards, AppDaemon apps, and other HACS categories are out of
@@ -79,8 +81,21 @@ lets you pick a tracked repo and:
 - **Remove** — delete the integration from `custom_components/` and stop
   tracking it.
 
-There is no background polling. Private HACS only contacts GitHub when you
-explicitly add, install, or update a repo.
+## Updates
+
+Private HACS checks GitHub every 3 hours (and right after adding, removing or
+installing a repo) for what's new:
+
+| Tracked by | "Update available" when … | Release notes |
+|---|---|---|
+| release | the latest release tag differs from the installed one | release body |
+| branch | the branch head commit differs from the installed commit | new commit messages |
+| tag / commit | never (pinned) | — |
+
+Each check costs about one API request per repo (plus one to read
+`manifest.json` when a branch moves) — far below GitHub's 5,000 requests/hour
+for authenticated tokens. Updates are only *shown*; installing still needs a
+click (or an automation calling `update.install`) and a restart.
 
 ## Service API (optional)
 

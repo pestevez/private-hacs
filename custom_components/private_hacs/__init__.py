@@ -4,12 +4,13 @@ from __future__ import annotations
 import logging
 
 import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import (
     CONF_FULL_NAME,
@@ -23,13 +24,17 @@ from .const import (
     SERVICE_INSTALL,
     SERVICE_REMOVE_REPOSITORY,
     SERVICE_UPDATE,
+    SIGNAL_REPOS_CHANGED,
     VALID_REF_TYPES,
 )
+from .coordinator import PrivateHacsCoordinator
 from .github import GitHubAuthError, GitHubClient, GitHubError
 from .manager import PrivateHacsManager, get_manager
 from .store import RepositoryStore
 
 _LOGGER = logging.getLogger(__name__)
+
+PLATFORMS: list[Platform] = [Platform.UPDATE]
 
 ADD_REPO_SCHEMA = vol.Schema(
     {
@@ -64,18 +69,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await store.async_load()
 
     manager = PrivateHacsManager(hass, client, store)
+    coordinator = PrivateHacsCoordinator(hass, entry, client, store)
+    await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "client": client,
         "store": store,
         "manager": manager,
+        "coordinator": coordinator,
     }
 
+    @callback
+    def _repos_changed() -> None:
+        hass.async_create_task(coordinator.async_request_refresh())
+
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, SIGNAL_REPOS_CHANGED, _repos_changed)
+    )
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _register_services(hass)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     if not hass.data.get(DOMAIN):
         for svc in (

@@ -8,6 +8,7 @@ from pathlib import Path
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .const import (
     DOMAIN,
@@ -15,11 +16,13 @@ from .const import (
     REF_TYPE_COMMIT,
     REF_TYPE_RELEASE,
     REF_TYPE_TAG,
+    SIGNAL_REPOS_CHANGED,
 )
 from .github import GitHubClient, GitHubError, GitHubNotFoundError
 from .installer import (
     InstallerError,
     install_from_tarball,
+    read_manifest_version,
     remove_integration,
 )
 from .repository import Repository
@@ -75,6 +78,10 @@ class PrivateHacsManager:
     ) -> Repository:
         full_name = self.parse_repo_input(full_name_or_url)
 
+        if ref_type == REF_TYPE_RELEASE:
+            # Releases always follow /releases/latest; a ref would be ignored.
+            ref = None
+
         if ref_type in (REF_TYPE_TAG, REF_TYPE_BRANCH, REF_TYPE_COMMIT) and not ref:
             raise HomeAssistantError(
                 f"A ref is required when ref_type is '{ref_type}'"
@@ -105,6 +112,7 @@ class PrivateHacsManager:
         )
         self.store.upsert(repo)
         await self.store.async_save()
+        async_dispatcher_send(self.hass, SIGNAL_REPOS_CHANGED)
         return repo
 
     async def remove_repository(
@@ -127,6 +135,7 @@ class PrivateHacsManager:
 
         self.store.remove(full_name)
         await self.store.async_save()
+        async_dispatcher_send(self.hass, SIGNAL_REPOS_CHANGED)
 
     async def install_or_update(self, full_name_or_url: str) -> Repository:
         full_name = self.parse_repo_input(full_name_or_url)
@@ -134,15 +143,21 @@ class PrivateHacsManager:
         if not repo:
             raise HomeAssistantError(f"{full_name} is not tracked")
 
-        ref = await self._resolve_ref(repo)
-        if not ref:
-            raise HomeAssistantError(
-                f"Could not resolve ref for {full_name} "
-                f"({repo.ref_type}={repo.ref!r})"
-            )
-
         try:
-            tarball = await self.client.download_tarball(repo.full_name, ref)
+            ref = await self._resolve_ref(repo)
+            if not ref:
+                raise HomeAssistantError(
+                    f"Could not resolve ref for {full_name} "
+                    f"({repo.ref_type}={repo.ref!r})"
+                )
+            # Pin the exact commit first, then download exactly that commit,
+            # so the stored SHA always matches the files on disk.
+            sha = await self.client.get_commit_sha(repo.full_name, ref)
+            if not sha:
+                raise HomeAssistantError(
+                    f"Ref {ref!r} not found in {full_name}"
+                )
+            tarball = await self.client.download_tarball(repo.full_name, sha)
         except GitHubError as err:
             raise HomeAssistantError(f"Download failed: {err}") from err
 
@@ -160,12 +175,16 @@ class PrivateHacsManager:
             raise HomeAssistantError(f"Install failed: {err}") from err
 
         repo.integration_name = integration_name
-        repo.installed_sha = await self._commit_for_ref(repo, ref)
+        repo.installed_sha = sha
+        repo.installed_manifest_version = await self.hass.async_add_executor_job(
+            read_manifest_version, dest_root, integration_name
+        )
         repo.installed_version = (
-            ref if repo.ref_type != REF_TYPE_COMMIT else ref[:7]
+            ref if repo.ref_type in (REF_TYPE_RELEASE, REF_TYPE_TAG) else sha[:7]
         )
         self.store.upsert(repo)
         await self.store.async_save()
+        async_dispatcher_send(self.hass, SIGNAL_REPOS_CHANGED)
 
         _LOGGER.info(
             "Installed %s into custom_components/%s — restart HA to load",
@@ -173,9 +192,7 @@ class PrivateHacsManager:
             integration_name,
         )
 
-        version_label = repo.installed_version or (
-            repo.installed_sha[:7] if repo.installed_sha else "?"
-        )
+        version_label = repo.display_version or "?"
         persistent_notification.async_create(
             self.hass,
             (
@@ -197,15 +214,6 @@ class PrivateHacsManager:
             return release.get("tag_name") if release else None
         if repo.ref_type in (REF_TYPE_TAG, REF_TYPE_BRANCH, REF_TYPE_COMMIT):
             return repo.ref
-        return None
-
-    async def _commit_for_ref(self, repo: Repository, ref: str) -> str | None:
-        if repo.ref_type == REF_TYPE_BRANCH:
-            return await self.client.get_branch_commit(repo.full_name, ref)
-        if repo.ref_type in (REF_TYPE_RELEASE, REF_TYPE_TAG):
-            return await self.client.get_tag_commit(repo.full_name, ref)
-        if repo.ref_type == REF_TYPE_COMMIT:
-            return ref
         return None
 
 
